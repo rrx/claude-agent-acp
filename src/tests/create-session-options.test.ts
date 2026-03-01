@@ -54,7 +54,7 @@ describe("createSession options merging", () => {
     const acpAgent = await import("../acp-agent.js");
     ClaudeAcpAgent = acpAgent.ClaudeAcpAgent;
 
-    agent = new ClaudeAcpAgent(createMockClient());
+    agent = new ClaudeAcpAgent(createMockClient(), undefined, undefined);
   });
 
   it("merges user-provided disallowedTools with ACP internal list", async () => {
@@ -181,5 +181,41 @@ describe("createSession options merging", () => {
     expect(capturedOptions!.mcpServers).toHaveProperty("user-server");
     // ACP-provided MCP server should also be present
     expect(capturedOptions!.mcpServers).toHaveProperty("acp-server");
+  });
+
+  it("passes serverOptions.outputFormat (argv --json-schema) to query when no client override", async () => {
+    const argvSchema = { type: "object" as const, properties: { name: { type: "string" } }, required: ["name"] };
+    agent = new ClaudeAcpAgent(createMockClient(), undefined, {
+      outputFormat: { type: "json_schema", schema: argvSchema },
+    });
+
+    await agent.newSession({
+      cwd: "/test",
+      mcpServers: [],
+    });
+
+    expect(capturedOptions!.outputFormat).toEqual({ type: "json_schema", schema: argvSchema });
+  });
+
+  it("client _meta.claudeCode.options.outputFormat overrides serverOptions (argv) outputFormat", async () => {
+    const argvSchema = { type: "object" as const, properties: { a: { type: "string" } }, required: ["a"] };
+    const clientSchema = { type: "object" as const, properties: { b: { type: "number" } }, required: ["b"] };
+    agent = new ClaudeAcpAgent(createMockClient(), undefined, {
+      outputFormat: { type: "json_schema", schema: argvSchema },
+    });
+
+    await agent.newSession({
+      cwd: "/test",
+      mcpServers: [],
+      _meta: {
+        claudeCode: {
+          options: {
+            outputFormat: { type: "json_schema", schema: clientSchema },
+          },
+        },
+      },
+    });
+
+    expect(capturedOptions!.outputFormat).toEqual({ type: "json_schema", schema: clientSchema });
   });
 });

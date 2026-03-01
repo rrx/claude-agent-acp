@@ -53,6 +53,20 @@ ANTHROPIC_API_KEY=sk-... claude-agent-acp
 Pre-built single-file binaries are available on the [Releases](https://github.com/zed-industries/claude-agent-acp/releases) page for Linux, macOS, and Windows.
 These binaries bundle everything needed and don't require Node.js.
 
+### Structured output
+
+You can request validated JSON output from the agent by passing a JSON Schema with `--json-schema`. The agent will constrain its final response to match your schema.
+
+Example:
+
+```bash
+claude-agent-acp --json-schema '{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}'
+```
+
+When the agent finishes a turn successfully with structured output, the prompt response includes the validated data under `_meta.structuredOutput` so clients can use it directly.
+
+**Precedence:** If a session is created with `_meta.claudeCode.options.outputFormat` (e.g. from the client), that schema overrides the `--json-schema` command-line value. Client-provided schema wins over CLI.
+
 ## License
 
 Apache-2.0

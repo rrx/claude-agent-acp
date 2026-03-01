@@ -240,12 +240,14 @@ export class ClaudeAcpAgent implements Agent {
   backgroundTerminals: { [key: string]: BackgroundTerminal } = {};
   clientCapabilities?: ClientCapabilities;
   logger: Logger;
+  private serverOptions: RunAcpOptions;
 
-  constructor(client: AgentSideConnection, logger?: Logger) {
+  constructor(client: AgentSideConnection, logger?: Logger, serverOptions?: RunAcpOptions) {
     this.sessions = {};
     this.client = client;
     this.toolUseCache = {};
     this.logger = logger ?? console;
+    this.serverOptions = serverOptions ?? {};
   }
 
   async initialize(request: InitializeRequest): Promise<InitializeResponse> {
@@ -545,7 +547,12 @@ export class ClaudeAcpAgent implements Agent {
                 if (message.is_error) {
                   throw RequestError.internalError(undefined, message.result);
                 }
-                return { stopReason: "end_turn", usage };
+                const structuredOutput = (message as { structured_output?: unknown }).structured_output;
+                return {
+                  stopReason: "end_turn",
+                  usage,
+                  ...(structuredOutput !== undefined && { _meta: { structuredOutput } }),
+                };
               }
               case "error_during_execution":
                 if (message.is_error) {
@@ -1121,6 +1128,13 @@ export class ClaudeAcpAgent implements Agent {
       settingSources: ["user", "project", "local"],
       ...(maxThinkingTokens !== undefined && { maxThinkingTokens }),
       ...userProvidedOptions,
+      // Client-provided outputFormat (e.g. _meta.claudeCode.options) overrides argv --json-schema
+      ...(userProvidedOptions?.outputFormat ?? this.serverOptions?.outputFormat
+        ? {
+            outputFormat: (userProvidedOptions?.outputFormat ??
+              this.serverOptions?.outputFormat) as Options["outputFormat"],
+          }
+        : {}),
       // Override certain fields that must be controlled by ACP
       cwd: params.cwd,
       includePartialMessages: true,
@@ -1768,10 +1782,14 @@ export function streamEventToAcpNotifications(
   }
 }
 
-export function runAcp() {
+export type RunAcpOptions = {
+  outputFormat?: { type: "json_schema"; schema: object };
+};
+
+export function runAcp(opts?: RunAcpOptions) {
   const input = nodeToWebWritable(process.stdout);
   const output = nodeToWebReadable(process.stdin);
 
   const stream = ndJsonStream(input, output);
-  new AgentSideConnection((client) => new ClaudeAcpAgent(client), stream);
+  new AgentSideConnection((client) => new ClaudeAcpAgent(client, undefined, opts), stream);
 }

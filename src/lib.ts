@@ -6,6 +6,7 @@ export {
   streamEventToAcpNotifications,
   type ToolUpdateMeta,
   type NewSessionMeta,
+  type RunAcpOptions,
 } from "./acp-agent.js";
 export {
   loadManagedSettings,
