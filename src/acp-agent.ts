@@ -152,8 +152,6 @@ type Session = {
   promptRunning: boolean;
   pendingMessages: Map<string, { resolve: (cancelled: boolean) => void; order: number }>;
   nextPendingOrder: number;
-  /** When SDK delivers structured output via StructuredOutput tool call, we capture it here for the prompt response. */
-  lastStructuredOutputFromTool?: unknown;
 };
 
 type BackgroundTerminal =
@@ -272,6 +270,33 @@ export class ClaudeAcpAgent implements Agent {
       .catch((err) => this.logger.error("[claude-agent-acp-fork] Failed to send ACP log:", err));
   }
 
+  /**
+   * If CLAUDE_AGENT_ACP_MESSAGE_LOG_DIR is set, append each raw Claude SDK message to
+   * {dir}/{sessionId}.claude-messages.jsonl (one JSON object per line).
+   */
+  private writeClaudeMessageLog(sessionId: string, message: unknown): void {
+    const logDir = process.env.CLAUDE_AGENT_ACP_MESSAGE_LOG_DIR;
+    if (!logDir || logDir.trim() === "") return;
+    try {
+      const filePath = path.join(logDir.trim(), `${sessionId}.claude-messages.jsonl`);
+      let line: string;
+      try {
+        line = JSON.stringify({ _timestamp: new Date().toISOString(), message }) + "\n";
+      } catch {
+        line =
+          JSON.stringify({
+            _timestamp: new Date().toISOString(),
+            _stringifyError: true,
+            type: (message as { type?: string })?.type,
+            subtype: (message as { subtype?: string })?.subtype,
+          }) + "\n";
+      }
+      fs.appendFileSync(filePath, line);
+    } catch (err) {
+      this.logger.error("[claude-agent-acp-fork] Failed to write Claude message log:", err);
+    }
+  }
+
   async initialize(request: InitializeRequest): Promise<InitializeResponse> {
     this.clientCapabilities = request.clientCapabilities;
 
@@ -312,6 +337,7 @@ export class ClaudeAcpAgent implements Agent {
           claudeCode: {
             promptQueueing: true,
           },
+          structuredOutput: true,
         },
         promptCapabilities: {
           image: true,
@@ -448,7 +474,6 @@ export class ClaudeAcpAgent implements Agent {
     }
 
     session.cancelled = false;
-    session.lastStructuredOutputFromTool = undefined;
     session.accumulatedUsage = {
       inputTokens: 0,
       outputTokens: 0,
@@ -490,6 +515,8 @@ export class ClaudeAcpAgent implements Agent {
           }
           break;
         }
+
+        this.writeClaudeMessageLog(params.sessionId, message);
 
         if (message.type !== "stream_event") {
           const subtype =
@@ -545,7 +572,43 @@ export class ClaudeAcpAgent implements Agent {
             const contextWindowSize =
               contextWindows.length > 0 ? Math.min(...contextWindows) : 200000;
 
-            // Send usage_update notification
+            // Per-model usage/cost for usage_update and prompt response _meta
+            const modelUsage = message.modelUsage as Record<
+              string,
+              {
+                costUSD?: number;
+                inputTokens?: number;
+                outputTokens?: number;
+                cacheReadInputTokens?: number;
+                cacheCreationInputTokens?: number;
+                contextWindow?: number;
+              }
+            > | undefined;
+            const modelUsageEntries = Object.entries(modelUsage || {}).map(
+              ([modelId, m]) => ({
+                modelId,
+                cost: { amount: m.costUSD ?? 0, currency: "USD" as const },
+                inputTokens: m.inputTokens ?? 0,
+                outputTokens: m.outputTokens ?? 0,
+                cacheReadInputTokens: m.cacheReadInputTokens ?? 0,
+                cacheCreationInputTokens: m.cacheCreationInputTokens ?? 0,
+                contextWindow: m.contextWindow,
+              }),
+            );
+
+            const structuredOutput = (message as { structured_output?: unknown })
+              .structured_output;
+            const rawResult =
+              (message as { result?: string }).result ??
+              (message as Record<string, unknown>).result;
+            const resultString = typeof rawResult === "string" ? rawResult.trim() : "";
+
+            // Build usage_update _meta: always include modelUsage; include structuredOutput when present
+            const usageUpdateMeta: Record<string, unknown> = {};
+            if (modelUsageEntries.length > 0) usageUpdateMeta.modelUsage = modelUsageEntries;
+            if (structuredOutput !== undefined) usageUpdateMeta.structuredOutput = structuredOutput;
+
+            // Send usage_update with total cost, per-model breakdown, and structured output in _meta
             if (lastAssistantTotalUsage !== null) {
               await this.client.sessionUpdate({
                 sessionId: params.sessionId,
@@ -557,6 +620,9 @@ export class ClaudeAcpAgent implements Agent {
                     amount: message.total_cost_usd,
                     currency: "USD",
                   },
+                  ...(Object.keys(usageUpdateMeta).length > 0 && {
+                    _meta: usageUpdateMeta,
+                  }),
                 },
               });
             }
@@ -574,13 +640,32 @@ export class ClaudeAcpAgent implements Agent {
                 session.accumulatedUsage.cachedWriteTokens,
             };
 
-            const resultStructuredOutput = (message as { structured_output?: unknown })
-              .structured_output;
-            this.sendAcpLog(
-              params.sessionId,
-              `Result message received, subtype=${message.subtype}, result.structured_output=${resultStructuredOutput === undefined ? "undefined" : "set"}, session.lastStructuredOutputFromTool=${session.lastStructuredOutputFromTool === undefined ? "undefined" : "set"}`,
-              "debug",
-            );
+            // Also emit structured output as session_info_update for clients that handle it
+            if (structuredOutput !== undefined) {
+              await this.client.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "session_info_update",
+                  _meta: { structuredOutput },
+                },
+              });
+            }
+
+            // Emit the final agent_message_chunk from the result:
+            // - With json_schema: structured output as JSON
+            // - Without: the result text string
+            const finalMessageText = structuredOutput !== undefined
+              ? JSON.stringify(structuredOutput)
+              : resultString;
+            if (finalMessageText) {
+              await this.client.sessionUpdate({
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: finalMessageText },
+                },
+              });
+            }
 
             switch (message.subtype) {
               case "success": {
@@ -590,23 +675,26 @@ export class ClaudeAcpAgent implements Agent {
                 if (message.is_error) {
                   throw RequestError.internalError(undefined, message.result);
                 }
-                const structuredOutput =
-                  resultStructuredOutput ?? session.lastStructuredOutputFromTool;
-                if (structuredOutput !== undefined) {
-                  this.sendAcpLog(
-                    params.sessionId,
-                    `Prompt response will include _meta.structuredOutput (from ${resultStructuredOutput !== undefined ? "result" : "StructuredOutput tool"})`,
-                  );
-                } else if (this.serverOptions?.outputFormat) {
-                  this.sendAcpLog(
-                    params.sessionId,
-                    "Prompt completed with no structured output (SDK sent neither result.structured_output nor StructuredOutput tool for this turn).",
-                  );
-                }
+                const _meta: {
+                  completeMessage: string;
+                  structuredOutput?: unknown;
+                  modelUsage?: typeof modelUsageEntries;
+                  totalCostUsd?: number;
+                  durationMs?: number;
+                } = {
+                  completeMessage: resultString,
+                };
+                if (structuredOutput !== undefined) _meta.structuredOutput = structuredOutput;
+                if (modelUsageEntries.length > 0) _meta.modelUsage = modelUsageEntries;
+                const msgWithDuration = message as { duration_ms?: number; total_cost_usd?: number };
+                if (typeof msgWithDuration.total_cost_usd === "number")
+                  _meta.totalCostUsd = msgWithDuration.total_cost_usd;
+                if (typeof msgWithDuration.duration_ms === "number")
+                  _meta.durationMs = msgWithDuration.duration_ms;
                 return {
-                  stopReason: "end_turn",
+                  stopReason: "end_turn" as const,
                   usage,
-                  ...(structuredOutput !== undefined && { _meta: { structuredOutput } }),
+                  _meta,
                 };
               }
               case "error_during_execution":
@@ -634,6 +722,7 @@ export class ClaudeAcpAgent implements Agent {
             break;
           }
           case "stream_event": {
+            // Only assistant messages produce content chunks; stream_events are for tool_use/plan etc. only
             for (const notification of streamEventToAcpNotifications(
               message,
               params.sessionId,
@@ -730,35 +819,7 @@ export class ClaudeAcpAgent implements Agent {
               throw RequestError.authRequired();
             }
 
-            const content =
-              message.type === "assistant"
-                ? // Handled by stream events above
-                  message.message.content.filter(
-                    (item) => !["text", "thinking"].includes(item.type),
-                  )
-                : message.message.content;
-
-            // Capture structured output when SDK delivers it via the StructuredOutput tool (claude_code preset)
-            if (message.type === "assistant" && Array.isArray(message.message.content)) {
-              for (const item of message.message.content) {
-                if (
-                  typeof item === "object" &&
-                  item !== null &&
-                  (item as { type?: string }).type === "tool_use" &&
-                  (item as { name?: string }).name === "StructuredOutput"
-                ) {
-                  const input = (item as { input?: unknown }).input;
-                  if (input !== undefined) {
-                    session.lastStructuredOutputFromTool = input;
-                    this.sendAcpLog(
-                      params.sessionId,
-                      `Captured structured output from StructuredOutput tool: ${JSON.stringify(input).slice(0, 200)}`,
-                    );
-                  }
-                  break;
-                }
-              }
-            }
+            const content = message.message.content;
 
             for (const notification of toAcpNotifications(
               content,
@@ -1308,7 +1369,12 @@ export class ClaudeAcpAgent implements Agent {
 
     const initializationResult = await q.initializationResult();
 
-    const models = await getAvailableModels(q, initializationResult.models, settingsManager);
+    const models = await getAvailableModels(
+      q,
+      initializationResult.models,
+      settingsManager,
+      this.serverOptions?.modelId,
+    );
 
     const availableModes = [
       {
@@ -1396,19 +1462,22 @@ async function getAvailableModels(
   query: Query,
   models: ModelInfo[],
   settingsManager: SettingsManager,
+  overrideModelId?: string,
 ): Promise<SessionModelState> {
   const settings = settingsManager.getSettings();
 
   let currentModel = models[0];
 
-  if (settings.model) {
+  // CLI/server override (e.g. --model) takes precedence over managed settings
+  const modelPreference = overrideModelId ?? settings.model;
+  if (modelPreference) {
     const match = models.find(
       (m) =>
-        m.value === settings.model ||
-        m.value.includes(settings.model!) ||
-        settings.model!.includes(m.value) ||
-        m.displayName.toLowerCase() === settings.model!.toLowerCase() ||
-        m.displayName.toLowerCase().includes(settings.model!.toLowerCase()),
+        m.value === modelPreference ||
+        m.value.includes(modelPreference) ||
+        modelPreference.includes(m.value) ||
+        m.displayName.toLowerCase() === modelPreference.toLowerCase() ||
+        m.displayName.toLowerCase().includes(modelPreference.toLowerCase()),
     );
     if (match) {
       currentModel = match;
@@ -1577,7 +1646,7 @@ export function toAcpNotifications(
   const supportsTerminalOutput = options?.clientCapabilities?._meta?.["terminal_output"] === true;
   if (typeof content === "string") {
     const update: SessionNotification["update"] = {
-      sessionUpdate: role === "assistant" ? "agent_message_chunk" : "user_message_chunk",
+      sessionUpdate: role === "assistant" ? "agent_thought_chunk" : "user_message_chunk",
       content: {
         type: "text",
         text: content,
@@ -1605,7 +1674,7 @@ export function toAcpNotifications(
       case "text":
       case "text_delta":
         update = {
-          sessionUpdate: role === "assistant" ? "agent_message_chunk" : "user_message_chunk",
+          sessionUpdate: role === "assistant" ? "agent_thought_chunk" : "user_message_chunk",
           content: {
             type: "text",
             text: chunk.text,
@@ -1614,7 +1683,7 @@ export function toAcpNotifications(
         break;
       case "image":
         update = {
-          sessionUpdate: role === "assistant" ? "agent_message_chunk" : "user_message_chunk",
+          sessionUpdate: role === "assistant" ? "agent_thought_chunk" : "user_message_chunk",
           content: {
             type: "image",
             data: chunk.source.type === "base64" ? chunk.source.data : "",
@@ -1646,6 +1715,8 @@ export function toAcpNotifications(
               entries: planEntries(chunk.input as { todos: ClaudePlanEntry[] }),
             };
           }
+        } else if (chunk.name === "StructuredOutput") {
+          // Structured output is emitted from the result message; suppress tool_call here
         } else {
           // Only register hooks on first encounter to avoid double-firing
           if (registerHooks && !alreadyCached) {
@@ -1740,7 +1811,7 @@ export function toAcpNotifications(
           break;
         }
 
-        if (toolUse.name !== "TodoWrite") {
+        if (toolUse.name !== "TodoWrite" && toolUse.name !== "StructuredOutput") {
           const { _meta: toolMeta, ...toolUpdate } = toolUpdateFromToolResult(
             chunk,
             toolUseCache[chunk.tool_use_id],
@@ -1817,6 +1888,9 @@ export function toAcpNotifications(
   return output;
 }
 
+/**
+ * Forward stream events to toAcpNotifications.
+ */
 export function streamEventToAcpNotifications(
   message: SDKPartialAssistantMessage,
   sessionId: string,
@@ -1826,6 +1900,10 @@ export function streamEventToAcpNotifications(
   options?: { clientCapabilities?: ClientCapabilities },
 ): SessionNotification[] {
   const event = message.event;
+  const passOptions = {
+    clientCapabilities: options?.clientCapabilities,
+    parentToolUseId: message.parent_tool_use_id,
+  };
   switch (event.type) {
     case "content_block_start":
       return toAcpNotifications(
@@ -1835,10 +1913,7 @@ export function streamEventToAcpNotifications(
         toolUseCache,
         client,
         logger,
-        {
-          clientCapabilities: options?.clientCapabilities,
-          parentToolUseId: message.parent_tool_use_id,
-        },
+        passOptions,
       );
     case "content_block_delta":
       return toAcpNotifications(
@@ -1848,12 +1923,8 @@ export function streamEventToAcpNotifications(
         toolUseCache,
         client,
         logger,
-        {
-          clientCapabilities: options?.clientCapabilities,
-          parentToolUseId: message.parent_tool_use_id,
-        },
+        passOptions,
       );
-    // No content
     case "message_start":
     case "message_delta":
     case "message_stop":
@@ -1868,6 +1939,7 @@ export function streamEventToAcpNotifications(
 
 export type RunAcpOptions = {
   outputFormat?: { type: "json_schema"; schema: object };
+  modelId?: string;
 };
 
 export function runAcp(opts?: RunAcpOptions) {

@@ -21,6 +21,8 @@ try {
         ? { type: "json_schema" as const, schema: opts.jsonSchema }
         : undefined;
 
+    const modelId = opts.model;
+
     const managedSettings = loadManagedSettings();
     if (managedSettings) {
       applyEnvironmentSettings(managedSettings);
@@ -37,7 +39,7 @@ try {
       console.error("Unhandled Rejection at:", promise, "reason:", reason);
     });
 
-    runAcp({ outputFormat });
+    runAcp({ outputFormat, modelId });
 
     // Keep process alive
     process.stdin.resume();

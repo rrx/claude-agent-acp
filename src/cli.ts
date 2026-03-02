@@ -3,6 +3,7 @@ import { Command } from "commander";
 export type ParsedCliOptions = {
   cli: boolean;
   jsonSchema?: object;
+  model?: string;
 };
 
 /**
@@ -18,6 +19,10 @@ export function parseArgv(argv: string[]): ParsedCliOptions {
     .option(
       "--json-schema <schema>",
       "JSON Schema for structured output (inline JSON, or @env:VAR_NAME to read from an env var). Example: {\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]} or @env:ACP_JSON_SCHEMA",
+    )
+    .option(
+      "--model <id>",
+      "Claude model to use (e.g. default, sonnet[1m], opus, opus[1m], haiku). Overrides managed settings.",
     );
 
   program.parse(argv);
@@ -56,6 +61,7 @@ export function parseArgv(argv: string[]): ParsedCliOptions {
   return {
     cli: opts.cli === true,
     jsonSchema,
+    model: typeof opts.model === "string" && opts.model.trim() !== "" ? opts.model.trim() : undefined,
   };
 }
 
@@ -66,7 +72,7 @@ export function stripKnownArgs(argv: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--cli") continue;
-    if (argv[i] === "--json-schema") {
+    if (argv[i] === "--json-schema" || argv[i] === "--model") {
       i++; // skip the value
       continue;
     }

@@ -63,6 +63,8 @@ Example:
 claude-agent-acp-fork --json-schema '{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}'
 ```
 
+Use `--model <id>` to set the Claude model (e.g. `default`, `sonnet[1m]`, `opus`, `opus[1m]`, `haiku`). This overrides any model from managed settings.
+
 When the agent command is spawned by another process (e.g. an ACP client) that does not expand shell variables, use `@env:VAR_NAME` to read the schema from an environment variable:
 
 ```bash
@@ -70,9 +72,18 @@ export ACP_JSON_SCHEMA="$(cat schema.json)"
 claude-agent-acp-fork --json-schema @env:ACP_JSON_SCHEMA
 ```
 
-When the agent finishes a turn successfully with structured output, the prompt response includes the validated data under `_meta.structuredOutput` so clients can use it directly.
+When the agent finishes a turn successfully with structured output, the prompt response includes the validated data under `_meta.structuredOutput` so clients can use it directly. During the turn, the same payload may be sent once as a `session_info_update` with `_meta.structuredOutput`. The agent advertises support via `agentCapabilities._meta.structuredOutput` in the `initialize` response so clients can detect the capability without relying on implementation-specific details.
 
 **Precedence:** If a session is created with `_meta.claudeCode.options.outputFormat` (e.g. from the client), that schema overrides the `--json-schema` command-line value. Client-provided schema wins over CLI.
+
+### Claude message logging (debugging)
+
+Set `CLAUDE_AGENT_ACP_MESSAGE_LOG_DIR` to a directory path to log every raw message from the Claude SDK to a JSONL file per session. Files are named `{sessionId}.claude-messages.jsonl`; each line is a JSON object with `_timestamp` and `message` (the exact SDK message). Useful for debugging stream shape, `result` vs `structured_output`, etc.
+
+```bash
+export CLAUDE_AGENT_ACP_MESSAGE_LOG_DIR=/path/to/logs
+claude-agent-acp-fork
+```
 
 ## License
 

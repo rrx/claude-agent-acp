@@ -7,6 +7,7 @@ describe("parseArgv", () => {
     const opts = parseArgv(argv);
     expect(opts.cli).toBe(false);
     expect(opts.jsonSchema).toBeUndefined();
+    expect(opts.model).toBeUndefined();
   });
 
   it("parses --cli", () => {
@@ -61,6 +62,16 @@ describe("parseArgv", () => {
     }
   });
 
+  it("parses --model", () => {
+    const opts = parseArgv(["node", "index.js", "--model", "opus"]);
+    expect(opts.model).toBe("opus");
+  });
+
+  it("parses --model with value that gets trimmed", () => {
+    const opts = parseArgv(["node", "index.js", "--model", "  sonnet[1m]  "]);
+    expect(opts.model).toBe("sonnet[1m]");
+  });
+
   it("throws when @env:VAR_NAME env var is unset", () => {
     const orig = process.env.CLAUDE_AGENT_ACP_NONEXISTENT_VAR;
     delete process.env.CLAUDE_AGENT_ACP_NONEXISTENT_VAR;
@@ -90,5 +101,10 @@ describe("stripKnownArgs", () => {
   it("removes both --cli and --json-schema with value", () => {
     const argv = ["node", "index.js", "--cli", "--json-schema", "{}"];
     expect(stripKnownArgs(argv)).toEqual(["node", "index.js"]);
+  });
+
+  it("removes --model and its value", () => {
+    const argv = ["node", "index.js", "--model", "opus", "rest"];
+    expect(stripKnownArgs(argv)).toEqual(["node", "index.js", "rest"]);
   });
 });
