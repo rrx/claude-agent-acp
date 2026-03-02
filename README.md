@@ -42,10 +42,10 @@ Install the adapter from `npm`:
 npm install -g @zed-industries/claude-agent-acp
 ```
 
-You can then use `claude-agent-acp-fork` as a regular ACP agent:
+You can then use `claude-agent-acp` as a regular ACP agent:
 
 ```
-ANTHROPIC_API_KEY=sk-... claude-agent-acp-fork
+ANTHROPIC_API_KEY=sk-... claude-agent-acp
 ```
 
 #### Single-file executable
@@ -60,7 +60,7 @@ You can request validated JSON output from the agent by passing a JSON Schema wi
 Example:
 
 ```bash
-claude-agent-acp-fork --json-schema '{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}'
+claude-agent-acp --json-schema '{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}'
 ```
 
 Use `--model <id>` to set the Claude model (e.g. `default`, `sonnet[1m]`, `opus`, `opus[1m]`, `haiku`). This overrides any model from managed settings.
@@ -69,7 +69,7 @@ When the agent command is spawned by another process (e.g. an ACP client) that d
 
 ```bash
 export ACP_JSON_SCHEMA="$(cat schema.json)"
-claude-agent-acp-fork --json-schema @env:ACP_JSON_SCHEMA
+claude-agent-acp --json-schema @env:ACP_JSON_SCHEMA
 ```
 
 When the agent finishes a turn successfully with structured output, the prompt response includes the validated data under `_meta.structuredOutput` so clients can use it directly. During the turn, the same payload may be sent once as a `session_info_update` with `_meta.structuredOutput`. The agent advertises support via `agentCapabilities._meta.structuredOutput` in the `initialize` response so clients can detect the capability without relying on implementation-specific details.
@@ -82,7 +82,7 @@ Set `CLAUDE_AGENT_ACP_MESSAGE_LOG_DIR` to a directory path to log every raw mess
 
 ```bash
 export CLAUDE_AGENT_ACP_MESSAGE_LOG_DIR=/path/to/logs
-claude-agent-acp-fork
+claude-agent-acp
 ```
 
 ## License

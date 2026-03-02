@@ -264,10 +264,10 @@ export class ClaudeAcpAgent implements Agent {
         sessionId,
         update: { sessionUpdate: "session_info_update" },
         _meta: {
-          claudeAgentAcp: { log: `[claude-agent-acp-fork] ${message}`, level },
+          claudeAgentAcp: { log: `[claude-agent-acp] ${message}`, level },
         },
       })
-      .catch((err) => this.logger.error("[claude-agent-acp-fork] Failed to send ACP log:", err));
+      .catch((err) => this.logger.error("[claude-agent-acp] Failed to send ACP log:", err));
   }
 
   /**
@@ -293,7 +293,7 @@ export class ClaudeAcpAgent implements Agent {
       }
       fs.appendFileSync(filePath, line);
     } catch (err) {
-      this.logger.error("[claude-agent-acp-fork] Failed to write Claude message log:", err);
+      this.logger.error("[claude-agent-acp] Failed to write Claude message log:", err);
     }
   }
 
@@ -1743,7 +1743,7 @@ export function toAcpNotifications(
                   });
                 } else {
                   logger.error(
-                    `[claude-agent-acp-fork] Got a tool response for tool use that wasn't tracked: ${toolUseId}`,
+                    `[claude-agent-acp] Got a tool response for tool use that wasn't tracked: ${toolUseId}`,
                   );
                 }
               },
@@ -1806,7 +1806,7 @@ export function toAcpNotifications(
         const toolUse = toolUseCache[chunk.tool_use_id];
         if (!toolUse) {
           logger.error(
-            `[claude-agent-acp-fork] Got a tool result for tool use that wasn't tracked: ${chunk.tool_use_id}`,
+            `[claude-agent-acp] Got a tool result for tool use that wasn't tracked: ${chunk.tool_use_id}`,
           );
           break;
         }

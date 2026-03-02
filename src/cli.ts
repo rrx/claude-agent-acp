@@ -13,7 +13,7 @@ export type ParsedCliOptions = {
 export function parseArgv(argv: string[]): ParsedCliOptions {
   const program = new Command();
   program
-    .name("claude-agent-acp-fork")
+    .name("claude-agent-acp")
     .description("ACP-compatible coding agent powered by the Claude Agent SDK")
     .option("--cli", "Delegate to Claude Agent SDK CLI")
     .option(
