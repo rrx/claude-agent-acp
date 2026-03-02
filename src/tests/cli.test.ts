@@ -40,6 +40,40 @@ describe("parseArgv", () => {
       "--json-schema must be a JSON object",
     );
   });
+
+  it("reads --json-schema from env when value is @env:VAR_NAME", () => {
+    const schema = '{"type":"object","properties":{"x":{"type":"number"}},"required":["x"]}';
+    const orig = process.env.CLAUDE_AGENT_ACP_TEST_SCHEMA;
+    process.env.CLAUDE_AGENT_ACP_TEST_SCHEMA = schema;
+    try {
+      const opts = parseArgv(["node", "index.js", "--json-schema", "@env:CLAUDE_AGENT_ACP_TEST_SCHEMA"]);
+      expect(opts.jsonSchema).toEqual({
+        type: "object",
+        properties: { x: { type: "number" } },
+        required: ["x"],
+      });
+    } finally {
+      if (orig !== undefined) {
+        process.env.CLAUDE_AGENT_ACP_TEST_SCHEMA = orig;
+      } else {
+        delete process.env.CLAUDE_AGENT_ACP_TEST_SCHEMA;
+      }
+    }
+  });
+
+  it("throws when @env:VAR_NAME env var is unset", () => {
+    const orig = process.env.CLAUDE_AGENT_ACP_NONEXISTENT_VAR;
+    delete process.env.CLAUDE_AGENT_ACP_NONEXISTENT_VAR;
+    try {
+      expect(() =>
+        parseArgv(["node", "index.js", "--json-schema", "@env:CLAUDE_AGENT_ACP_NONEXISTENT_VAR"]),
+      ).toThrow("environment variable is not set or empty");
+    } finally {
+      if (orig !== undefined) {
+        process.env.CLAUDE_AGENT_ACP_NONEXISTENT_VAR = orig;
+      }
+    }
+  });
 });
 
 describe("stripKnownArgs", () => {

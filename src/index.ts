@@ -44,7 +44,7 @@ try {
   }
 } catch (err) {
   if (err instanceof Error) {
-    console.error("claude-agent-acp:", err.message);
+    console.error("claude-agent-acp-fork:", err.message);
   }
   process.exit(1);
 }

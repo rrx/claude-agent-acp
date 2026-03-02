@@ -152,6 +152,8 @@ type Session = {
   promptRunning: boolean;
   pendingMessages: Map<string, { resolve: (cancelled: boolean) => void; order: number }>;
   nextPendingOrder: number;
+  /** When SDK delivers structured output via StructuredOutput tool call, we capture it here for the prompt response. */
+  lastStructuredOutputFromTool?: unknown;
 };
 
 type BackgroundTerminal =
@@ -248,6 +250,26 @@ export class ClaudeAcpAgent implements Agent {
     this.toolUseCache = {};
     this.logger = logger ?? console;
     this.serverOptions = serverOptions ?? {};
+  }
+
+  /**
+   * Send a log line as an ACP session/update so it appears in ACP logs (e.g. .acp.jsonl).
+   * Uses session_info_update with _meta.claudeAgentAcp.log. Fire-and-forget; errors are logged to stderr.
+   */
+  private sendAcpLog(
+    sessionId: string,
+    message: string,
+    level: "info" | "debug" | "warn" = "info",
+  ): void {
+    this.client
+      .sessionUpdate({
+        sessionId,
+        update: { sessionUpdate: "session_info_update" },
+        _meta: {
+          claudeAgentAcp: { log: `[claude-agent-acp-fork] ${message}`, level },
+        },
+      })
+      .catch((err) => this.logger.error("[claude-agent-acp-fork] Failed to send ACP log:", err));
   }
 
   async initialize(request: InitializeRequest): Promise<InitializeResponse> {
@@ -426,6 +448,7 @@ export class ClaudeAcpAgent implements Agent {
     }
 
     session.cancelled = false;
+    session.lastStructuredOutputFromTool = undefined;
     session.accumulatedUsage = {
       inputTokens: 0,
       outputTokens: 0,
@@ -466,6 +489,18 @@ export class ClaudeAcpAgent implements Agent {
             return { stopReason: "cancelled" };
           }
           break;
+        }
+
+        if (message.type !== "stream_event") {
+          const subtype =
+            "subtype" in message && message.subtype !== undefined
+              ? String(message.subtype)
+              : "";
+          this.sendAcpLog(
+            params.sessionId,
+            `Message received: type=${message.type}` + (subtype ? `, subtype=${subtype}` : ""),
+            "debug",
+          );
         }
 
         switch (message.type) {
@@ -539,6 +574,14 @@ export class ClaudeAcpAgent implements Agent {
                 session.accumulatedUsage.cachedWriteTokens,
             };
 
+            const resultStructuredOutput = (message as { structured_output?: unknown })
+              .structured_output;
+            this.sendAcpLog(
+              params.sessionId,
+              `Result message received, subtype=${message.subtype}, result.structured_output=${resultStructuredOutput === undefined ? "undefined" : "set"}, session.lastStructuredOutputFromTool=${session.lastStructuredOutputFromTool === undefined ? "undefined" : "set"}`,
+              "debug",
+            );
+
             switch (message.subtype) {
               case "success": {
                 if (message.result.includes("Please run /login")) {
@@ -547,7 +590,19 @@ export class ClaudeAcpAgent implements Agent {
                 if (message.is_error) {
                   throw RequestError.internalError(undefined, message.result);
                 }
-                const structuredOutput = (message as { structured_output?: unknown }).structured_output;
+                const structuredOutput =
+                  resultStructuredOutput ?? session.lastStructuredOutputFromTool;
+                if (structuredOutput !== undefined) {
+                  this.sendAcpLog(
+                    params.sessionId,
+                    `Prompt response will include _meta.structuredOutput (from ${resultStructuredOutput !== undefined ? "result" : "StructuredOutput tool"})`,
+                  );
+                } else if (this.serverOptions?.outputFormat) {
+                  this.sendAcpLog(
+                    params.sessionId,
+                    "Prompt completed with no structured output (SDK sent neither result.structured_output nor StructuredOutput tool for this turn).",
+                  );
+                }
                 return {
                   stopReason: "end_turn",
                   usage,
@@ -682,6 +737,28 @@ export class ClaudeAcpAgent implements Agent {
                     (item) => !["text", "thinking"].includes(item.type),
                   )
                 : message.message.content;
+
+            // Capture structured output when SDK delivers it via the StructuredOutput tool (claude_code preset)
+            if (message.type === "assistant" && Array.isArray(message.message.content)) {
+              for (const item of message.message.content) {
+                if (
+                  typeof item === "object" &&
+                  item !== null &&
+                  (item as { type?: string }).type === "tool_use" &&
+                  (item as { name?: string }).name === "StructuredOutput"
+                ) {
+                  const input = (item as { input?: unknown }).input;
+                  if (input !== undefined) {
+                    session.lastStructuredOutputFromTool = input;
+                    this.sendAcpLog(
+                      params.sessionId,
+                      `Captured structured output from StructuredOutput tool: ${JSON.stringify(input).slice(0, 200)}`,
+                    );
+                  }
+                  break;
+                }
+              }
+            }
 
             for (const notification of toAcpNotifications(
               content,
@@ -1193,6 +1270,13 @@ export class ClaudeAcpAgent implements Agent {
       options.sessionId = sessionId;
     }
 
+    if (options.outputFormat) {
+      this.sendAcpLog(
+        sessionId,
+        "Session created with structured output (outputFormat); schema will constrain final response.",
+      );
+    }
+
     // Handle abort controller from meta options
     const abortController = userProvidedOptions?.abortController;
     if (abortController?.signal.aborted) {
@@ -1588,7 +1672,7 @@ export function toAcpNotifications(
                   });
                 } else {
                   logger.error(
-                    `[claude-agent-acp] Got a tool response for tool use that wasn't tracked: ${toolUseId}`,
+                    `[claude-agent-acp-fork] Got a tool response for tool use that wasn't tracked: ${toolUseId}`,
                   );
                 }
               },
@@ -1651,7 +1735,7 @@ export function toAcpNotifications(
         const toolUse = toolUseCache[chunk.tool_use_id];
         if (!toolUse) {
           logger.error(
-            `[claude-agent-acp] Got a tool result for tool use that wasn't tracked: ${chunk.tool_use_id}`,
+            `[claude-agent-acp-fork] Got a tool result for tool use that wasn't tracked: ${chunk.tool_use_id}`,
           );
           break;
         }

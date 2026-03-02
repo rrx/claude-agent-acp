@@ -42,10 +42,10 @@ Install the adapter from `npm`:
 npm install -g @zed-industries/claude-agent-acp
 ```
 
-You can then use `claude-agent-acp` as a regular ACP agent:
+You can then use `claude-agent-acp-fork` as a regular ACP agent:
 
 ```
-ANTHROPIC_API_KEY=sk-... claude-agent-acp
+ANTHROPIC_API_KEY=sk-... claude-agent-acp-fork
 ```
 
 #### Single-file executable
@@ -60,7 +60,14 @@ You can request validated JSON output from the agent by passing a JSON Schema wi
 Example:
 
 ```bash
-claude-agent-acp --json-schema '{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}'
+claude-agent-acp-fork --json-schema '{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}'
+```
+
+When the agent command is spawned by another process (e.g. an ACP client) that does not expand shell variables, use `@env:VAR_NAME` to read the schema from an environment variable:
+
+```bash
+export ACP_JSON_SCHEMA="$(cat schema.json)"
+claude-agent-acp-fork --json-schema @env:ACP_JSON_SCHEMA
 ```
 
 When the agent finishes a turn successfully with structured output, the prompt response includes the validated data under `_meta.structuredOutput` so clients can use it directly.

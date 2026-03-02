@@ -12,12 +12,12 @@ export type ParsedCliOptions = {
 export function parseArgv(argv: string[]): ParsedCliOptions {
   const program = new Command();
   program
-    .name("claude-agent-acp")
+    .name("claude-agent-acp-fork")
     .description("ACP-compatible coding agent powered by the Claude Agent SDK")
     .option("--cli", "Delegate to Claude Agent SDK CLI")
     .option(
       "--json-schema <schema>",
-      "JSON Schema for structured output validation. Example: {\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}",
+      "JSON Schema for structured output (inline JSON, or @env:VAR_NAME to read from an env var). Example: {\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]} or @env:ACP_JSON_SCHEMA",
     );
 
   program.parse(argv);
@@ -25,8 +25,21 @@ export function parseArgv(argv: string[]): ParsedCliOptions {
 
   let jsonSchema: object | undefined;
   if (opts.jsonSchema != null && opts.jsonSchema !== "") {
+    let raw = opts.jsonSchema as string;
+    const envMatch = raw.match(/^@env:(.+)$/);
+    if (envMatch) {
+      const varName = envMatch[1].trim();
+      if (!varName) {
+        throw new Error("--json-schema @env: requires an environment variable name");
+      }
+      const value = process.env[varName];
+      if (value === undefined || value === "") {
+        throw new Error(`--json-schema @env:${varName}: environment variable is not set or empty`);
+      }
+      raw = value;
+    }
     try {
-      const parsed = JSON.parse(opts.jsonSchema) as unknown;
+      const parsed = JSON.parse(raw) as unknown;
       if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
         jsonSchema = parsed as object;
       } else {
